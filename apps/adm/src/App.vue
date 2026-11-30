@@ -4,12 +4,8 @@
 
 <script setup lang="ts">
     import { onMounted, ref } from "vue";
-    import type { HealthResponse } from "@repo/schemas";
-    const health = ref("waiting");
-    onMounted(async () => {
-        const response = await fetch("http://localhost:8080/health");
-        const data: HealthResponse = await response.json();
-        await new Promise((resolve) => setTimeout(resolve, 4000));
-        health.value = data.status;
-    });
+    import { createClient } from "@repo/client";
+    const client = createClient({ baseURL: "http://localhost:8080" });
+    const health: any = ref(null);
+    onMounted(async () => (health.value = await client.getHealthStatus()));
 </script>

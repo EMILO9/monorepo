@@ -17,6 +17,7 @@
     "devDependencies": {
         "@repo/tsconfig": "workspace:*",
         "@repo/schemas": "workspace:*",
+        "@repo/client": "workspace:*",
         "vue-tsc": "^3.3.14"
     }
 }

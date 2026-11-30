@@ -8,6 +8,7 @@ import sensible from "@fastify/sensible";
 import mongoose from "mongoose";
 import * as z from "zod";
 import { fromZodError } from "zod-validation-error";
+import { seedRoles } from "./seeds/role.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -66,6 +67,8 @@ try {
         dbName: env.MONGO_DB,
     });
     app.log.info({ dbName: mongoose.connection.name }, "Connected to MongoDB");
+    await seedRoles();
+    app.log.info({ dbName: mongoose.connection.name }, "Default roles created");
     await app.listen({ port: env.PORT });
 } catch (error) {
     app.log.error({ err: error }, "Failed to start API");

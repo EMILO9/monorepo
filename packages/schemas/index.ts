@@ -1,1 +1,1 @@
-export { type HealthResponse, HealthResponseSchema } from "./health";
+export { RegisterBodySchema, type RegisterBody } from "./user";
