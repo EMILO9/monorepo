@@ -1,14 +1,18 @@
-import Fastify from "fastify";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { envSchema } from "./env.ts";
+import Fastify from "fastify";
 import autoLoad from "@fastify/autoload";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import sensible from "@fastify/sensible";
-import mongoose from "mongoose";
-import * as z from "zod";
+import mongodb from "@fastify/mongodb";
 import { fromZodError } from "zod-validation-error";
-import { seedRoles } from "./seeds/role.ts";
+import {
+  serializerCompiler,
+  validatorCompiler,
+  type ZodTypeProvider,
+} from "fastify-type-provider-zod";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -16,62 +20,64 @@ const __dirname = dirname(__filename);
 const isDev = process.env.NODE_ENV !== "production";
 
 const app = Fastify({
-    logger: isDev
-        ? {
-              transport: {
-                  target: "pino-pretty",
-                  options: {
-                      colorize: true,
-                      translateTime: "HH:MM:ss",
-                      ignore: "pid,hostname",
-                  },
-              },
-          }
-        : true,
-});
+  logger: isDev
+    ? {
+        transport: {
+          target: "pino-pretty",
+          options: {
+            colorize: true,
+            translateTime: "HH:MM:ss",
+            ignore: "pid,hostname",
+          },
+        },
+      }
+    : true,
+}).withTypeProvider<ZodTypeProvider>();
 
-const envSchema = z.object({
-    PORT: z.coerce.number().int().min(1).max(65535).default(8080),
-    CORS_ORIGINS: z
-        .string()
-        .default("")
-        .transform((v) =>
-            v
-                .split(",")
-                .map((o) => o.trim())
-                .filter(Boolean),
-        ),
-    MONGO_HOST: z.url(),
-    MONGO_USER: z.string().trim().min(1),
-    MONGO_PASS: z.string().min(1),
-    MONGO_DB: z.string().trim().min(1).optional(),
-});
-
-const result = envSchema.safeParse(process.env);
-
-if (!result.success) {
-    app.log.error({ validation: fromZodError(result.error).toString() }, "Failed to validate ENV");
+const env = (() => {
+  try {
+    return envSchema.parse(process.env);
+  } catch (error) {
+    app.log.error({ validation: fromZodError(error).toString() }, "Failed to validate ENV");
     process.exit(1);
-}
+  }
+})();
 
-const env = result.data;
+app.setValidatorCompiler(validatorCompiler);
+app.setSerializerCompiler(serializerCompiler);
 
+app.register(mongodb, {
+  forceClose: true,
+  url: env.MONGO_HOST,
+  auth: { username: env.MONGO_USER, password: env.MONGO_PASS },
+  database: env.MONGO_DB,
+});
 app.register(helmet);
 app.register(sensible);
 app.register(cors, { origin: env.CORS_ORIGINS });
 app.register(autoLoad, { dir: join(__dirname, "routes") });
 
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.on(signal, async () => {
+    try {
+      await app.close();
+      process.exit(0);
+    } catch (error) {
+      app.log.error(error, "Failed to close server cleanly");
+      process.exit(1);
+    }
+  });
+}
+
 try {
-    await mongoose.connect(env.MONGO_HOST, {
-        auth: { username: env.MONGO_USER, password: env.MONGO_PASS },
-        dbName: env.MONGO_DB,
-    });
-    app.log.info({ dbName: mongoose.connection.name }, "Connected to MongoDB");
-    await seedRoles();
-    app.log.info({ dbName: mongoose.connection.name }, "Default roles created");
-    await app.listen({ port: env.PORT });
+  await app.ready();
+  await app.listen({ port: env.PORT, host: isDev ? "127.0.0.1" : "0.0.0.0" });
 } catch (error) {
-    app.log.error({ err: error }, "Failed to start API");
-    await Promise.allSettled([app.close(), mongoose.disconnect()]);
+  try {
+    app.log.error(error, "Failed to start server");
+    await app.close();
+  } catch {
+  } finally {
     process.exit(1);
+  }
 }
