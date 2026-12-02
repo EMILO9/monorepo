@@ -1,18 +1,20 @@
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { envSchema } from "./env.ts";
 import Fastify from "fastify";
 import autoLoad from "@fastify/autoload";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import sensible from "@fastify/sensible";
-import mongodb from "@fastify/mongodb";
-import { fromZodError } from "zod-validation-error";
+// import mongodb from "@fastify/mongodb";
+import { fromError } from "zod-validation-error";
 import {
   serializerCompiler,
   validatorCompiler,
   type ZodTypeProvider,
 } from "fastify-type-provider-zod";
+import { env as cachedEnv } from "./config/env.ts";
+import { db } from "./db/db.ts";
+import { createShutdown } from "./utils/shutdown.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -34,51 +36,37 @@ const app = Fastify({
     : true,
 }).withTypeProvider<ZodTypeProvider>();
 
-const env = (() => {
-  try {
-    return envSchema.parse(process.env);
-  } catch (error) {
-    app.log.error({ validation: fromZodError(error).toString() }, "Failed to validate ENV");
-    process.exit(1);
-  }
-})();
+try {
+  cachedEnv();
+} catch (error) {
+  app.log.error(fromError(error).toString());
+  process.exit(1);
+}
+
+const env = cachedEnv();
 
 app.setValidatorCompiler(validatorCompiler);
 app.setSerializerCompiler(serializerCompiler);
 
-app.register(mongodb, {
-  forceClose: true,
-  url: env.MONGO_HOST,
-  auth: { username: env.MONGO_USER, password: env.MONGO_PASS },
-  database: env.MONGO_DB,
-});
+const client = db();
+
 app.register(helmet);
 app.register(sensible);
 app.register(cors, { origin: env.CORS_ORIGINS });
-app.register(autoLoad, { dir: join(__dirname, "routes") });
+app.register(autoLoad, {
+  dir: join(__dirname, "routes"),
+  options: { db: client.db(env.MONGO_DB) },
+});
 
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.on(signal, async () => {
-    try {
-      await app.close();
-      process.exit(0);
-    } catch (error) {
-      app.log.error(error, "Failed to close server cleanly");
-      process.exit(1);
-    }
-  });
-}
+const shutdown = createShutdown(app, client);
+
+shutdown.registerSignals();
 
 try {
-  await app.ready();
-  await app.listen({ port: env.PORT, host: isDev ? "127.0.0.1" : "0.0.0.0" });
+  await client.connect();
+  app.log.info("Successfully connected to: MongoDB");
+  await app.listen({ port: env.PORT });
 } catch (error) {
-  try {
-    app.log.error(error, "Failed to start server");
-    await app.close();
-  } catch {
-  } finally {
-    process.exit(1);
-  }
+  app.log.error(error);
+  await shutdown.runShutdown("startup_error", 1);
 }
-

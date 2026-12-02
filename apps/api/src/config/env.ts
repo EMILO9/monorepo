@@ -1,6 +1,6 @@
 import * as z from "zod";
 
-export const envSchema = z.object({
+const envSchema = z.object({
   PORT: z.coerce
     .number("must be a valid number")
     .int("must be a whole number")
@@ -21,3 +21,14 @@ export const envSchema = z.object({
   MONGO_PASS: z.string().min(1, "is missing or empty"),
   MONGO_DB: z.string().trim().min(1, "cannot be empty").optional(),
 });
+
+let cachedEnv: z.output<typeof envSchema> | null = null;
+
+/**
+ * Parses and caches validated environment variables on first access, returning the typed config object.
+ * Throws on invalid or missing variables during initial parse; subsequent calls return the cached result.
+ */
+export function env() {
+  if (!cachedEnv) cachedEnv = envSchema.parse(process.env);
+  return cachedEnv;
+}
